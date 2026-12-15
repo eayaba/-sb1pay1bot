@@ -50,7 +50,7 @@ logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
-# Database (built-in sqlite3, no external dependency)
+# Database (built-in sqlite3 — no external dependency)
 # ---------------------------------------------------------------------------
 
 def _db_connect() -> sqlite3.Connection:
@@ -300,10 +300,10 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 
 # ---------------------------------------------------------------------------
-# Scheduled sender
+# Scheduled sender (plain asyncio — no job_queue, no extra dependency)
 # ---------------------------------------------------------------------------
 
-async def check_and_send(context: ContextTypes.DEFAULT_TYPE) -> None:
+async def check_and_send(application: Application) -> None:
     now = int(time.time())
     due = await get_due_users(now)
 
@@ -314,7 +314,7 @@ async def check_and_send(context: ContextTypes.DEFAULT_TYPE) -> None:
         message = FIVE_MIN_MESSAGE if was_first else TWO_HOUR_MESSAGE
 
         try:
-            await context.bot.send_message(chat_id=chat_id, text=message)
+            await application.bot.send_message(chat_id=chat_id, text=message)
             await mark_sent(user_id, now, was_first)
             logger.info("Sent scheduled message to %s", user_id)
         except Forbidden:
@@ -322,6 +322,18 @@ async def check_and_send(context: ContextTypes.DEFAULT_TYPE) -> None:
             logger.warning("User %s blocked the bot; deactivated", user_id)
         except TelegramError as exc:
             logger.error("Send failed for %s: %s", user_id, exc)
+
+
+async def scheduler_loop(application: Application) -> None:
+    await asyncio.sleep(10)
+    while True:
+        try:
+            await check_and_send(application)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.exception("Scheduler loop error: %s", exc)
+        await asyncio.sleep(60)
 
 
 # ---------------------------------------------------------------------------
@@ -340,6 +352,9 @@ async def post_init(application: Application) -> None:
     )
     me = await application.bot.get_me()
     logger.info("Bot @%s is ready", me.username)
+    application.bot_data["scheduler_task"] = asyncio.create_task(
+        scheduler_loop(application)
+    )
 
 
 def main() -> None:
@@ -354,8 +369,6 @@ def main() -> None:
     application.add_handler(CommandHandler("stop", stop))
     application.add_handler(CommandHandler("resume", resume))
     application.add_handler(CommandHandler("help", help_command))
-
-    application.job_queue.run_repeating(check_and_send, interval=60, first=10)
 
     application.run_polling(allowed_updates=Update.ALL_TYPES)
 
